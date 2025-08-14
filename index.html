@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>Pixel Color Isolator</title>
+<style>
+  body { font-family: sans-serif; padding: 20px; background: #f9fafb; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  button { padding: 6px 12px; border: none; background: #2563eb; color: white; border-radius: 6px; cursor: pointer; }
+  button:disabled { background: #9ca3af; cursor: not-allowed; }
+  .palette-info { font-size: 14px; margin: 10px 0; color: #374151; font-weight: bold; }
+  .palette { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; margin-top: 4px; max-height: 300px; overflow: auto; }
+  .color-item { display: flex; align-items: center; gap: 6px; padding: 4px; border: 1px solid #ccc; border-radius: 4px; cursor: pointer; }
+  .swatch { width: 20px; height: 20px; border: 1px solid #aaa; border-radius: 4px; }
+  canvas { border: 1px solid #ccc; background: white; image-rendering: pixelated; display: block; max-width: 100%; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Pixel Color Isolator</h1>
+  <div>
+    <input type="file" id="fileInput" accept="image/*" style="display:none;">
+    <button id="importBtn">Import Image</button>
+    <button id="exportBtn" disabled>Export PNG</button>
+  </div>
+</header>
+
+<main>
+  <canvas id="outputCanvas"></canvas>
+  <div id="paletteInfo" class="palette-info" style="display:none;"></div>
+  <div class="palette" id="paletteContainer"></div>
+</main>
+
+<script>
+const fileInput = document.getElementById('fileInput');
+const importBtn = document.getElementById('importBtn');
+const exportBtn = document.getElementById('exportBtn');
+const outputCanvas = document.getElementById('outputCanvas');
+const paletteContainer = document.getElementById('paletteContainer');
+const paletteInfo = document.getElementById('paletteInfo');
+
+let imgWidth = 0, imgHeight = 0;
+let selectedKeys = [];
+let workerReady = false;
+let imageLoaded = false;
+let originalImageData = null;
+
+const worker = new Worker('worker.js');
+worker.onmessage = (e) => {
+  const msg = e.data;
+  if (msg.type === 'inited') {
+    workerReady = true;
+    if (originalImageData) {
+      outputCanvas.width = imgWidth;
+      outputCanvas.height = imgHeight;
+      outputCanvas.getContext('2d').putImageData(originalImageData, 0, 0);
+    }
+  } else if (msg.type === 'palette') {
+    renderPalette(msg.palette);
+    const totalPixels = imgWidth * imgHeight;
+    paletteInfo.textContent = `Colors detected: ${msg.palette.length} | Pixels: ${totalPixels.toLocaleString()}`;
+    paletteInfo.style.display = 'block';
+  } else if (msg.type === 'isolated') {
+    const { width, height, buffer } = msg;
+    const out = new ImageData(new Uint8ClampedArray(buffer), width, height);
+    outputCanvas.width = width;
+    outputCanvas.height = height;
+    outputCanvas.getContext('2d').putImageData(out, 0, 0);
+    exportBtn.disabled = false;
+  }
+};
+
+function rgbaToKey(r, g, b, a) {
+  return "#" + [r,g,b,a].map(v => v.toString(16).padStart(2,"0")).join("");
+}
+
+function renderPalette(palette) {
+  paletteContainer.innerHTML = '';
+  palette.forEach(p => {
+    const btn = document.createElement('div');
+    btn.className = 'color-item';
+    btn.innerHTML = `<div class="swatch" style="background:${p.key}"></div>
+                     <div>
+                       <div>${p.key}</div>
+                       <div style="font-size:10px;color:#555;">${p.count} px</div>
+                     </div>`;
+    btn.onclick = () => {
+      if (selectedKeys.includes(p.key)) {
+        selectedKeys = selectedKeys.filter(k => k !== p.key);
+      } else {
+        selectedKeys.push(p.key);
+      }
+      requestIsolation();
+    };
+    paletteContainer.appendChild(btn);
+  });
+}
+
+function requestIsolation() {
+  if (!workerReady || !imageLoaded) return;
+  if (selectedKeys.length === 0) {
+    outputCanvas.width = imgWidth;
+    outputCanvas.height = imgHeight;
+    outputCanvas.getContext('2d').putImageData(originalImageData, 0, 0);
+    exportBtn.disabled = false;
+    return;
+  }
+  worker.postMessage({
+    type: 'isolate',
+    selectedKeys,
+    transparentOthers: true
+  });
+}
+
+importBtn.onclick = () => fileInput.click();
+fileInput.onchange = () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    imgWidth = img.width;
+    imgHeight = img.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = imgWidth;
+    canvas.height = imgHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    originalImageData = ctx.getImageData(0, 0, imgWidth, imgHeight);
+    workerReady = false;
+    selectedKeys = [];
+    imageLoaded = true;
+    exportBtn.disabled = false;
+    worker.postMessage({
+      type: 'init',
+      width: imgWidth,
+      height: imgHeight,
+      buffer: new Uint8ClampedArray(originalImageData.data) // gửi bản copy
+    });
+    URL.revokeObjectURL(url);
+    outputCanvas.width = imgWidth;
+    outputCanvas.height = imgHeight;
+    outputCanvas.getContext('2d').putImageData(originalImageData, 0, 0);
+  };
+  img.src = url;
+};
+
+exportBtn.onclick = () => {
+  outputCanvas.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'isolated.png';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }, 'image/png');
+};
+</script>
+
+</body>
+</html>
